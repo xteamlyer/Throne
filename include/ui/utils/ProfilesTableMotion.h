@@ -51,10 +51,10 @@ public:
     bool locating() const { return m_locateId >= 0; }
     void paintLocate(QPainter *painter) const;
 
-    // The Throne theme's rows: bands that fade with hover and selection, and a light that takes the running row's number
-    // and glides from row to row. `numbers`: the row's part in the number column, where its band begins.
+    // The Throne theme's rows: blocks that fade with hover and selection, and a light that takes the running row's number
+    // and glides from row to row. `numbers`: the row's part in the number column, where its block begins.
     void selectionMoved(const QItemSelection &selected, const QItemSelection &deselected);
-    void paintBand(QPainter *painter, int row, const QRect &rect, bool numbers) const;
+    void paintRow(QPainter *painter, int row, bool numbers) const;
     void paintLight(QPainter *painter, qreal centerX) const;
     qreal numberOpacity(int row) const;
 
@@ -133,7 +133,9 @@ private:
     QRect cellRect(int row, int column) const;
     QRect spinnerRect(int row) const;
     QRect rowSpanRect(int row) const;
+    QRectF blockAt(const QPainter *painter, int top, bool numbers) const;
     qreal locateLevel(qint64 t) const;
+    void repaintLocate();
     void dirtyRow(int row, bool cells, bool header);
     void dirtyProfile(int profileId, bool cells, bool header) { dirtyRow(proxyRowOf(profileId), cells, header); }
     void repaintAll();

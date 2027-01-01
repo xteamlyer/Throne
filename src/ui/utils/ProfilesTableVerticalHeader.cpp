@@ -124,13 +124,14 @@ void ProfilesTableVerticalHeader::paintPin(QPainter *painter, const QRect &box, 
     painter->drawPixmap(box, pin);
 }
 
-// The row's band begins here, and the running row's number gives way to a light.
-void ProfilesTableVerticalHeader::paintLookSection(QPainter *painter, const QRect &rect, int logicalIndex, const ThroneLook &look) const {
+// The row's block begins here, and the running row's number gives way to a light.
+void ProfilesTableVerticalHeader::paintLookSection(QPainter *painter, const QRect &section, int logicalIndex, const ThroneLook &look) const {
     const bool mirrored = isRightToLeft();
+    // The last pinned row also holds the room below it.
+    const QRect rect(section.topLeft(), QSize(section.width(), std::min(section.height(), defaultSectionSize())));
     painter->save();
-    painter->setClipRect(rect, Qt::IntersectClip);
-    painter->fillRect(rect, look.sheet);
-    if (m_motion != nullptr) m_motion->paintBand(painter, logicalIndex, rect, true);
+    painter->setClipRect(section, Qt::IntersectClip);
+    if (m_motion != nullptr) m_motion->paintRow(painter, logicalIndex, true);
     if (m_pinnedVisible && m_model && m_model->isPinnedRow(m_proxy ? m_proxy->toSourceRow(logicalIndex) : logicalIndex)) {
         constexpr int side = 15;
         paintPin(painter, QRect(mirrored ? rect.right() - 5 - side : rect.left() + 6, rect.center().y() - side / 2 + 1, side, side), look.ink3);

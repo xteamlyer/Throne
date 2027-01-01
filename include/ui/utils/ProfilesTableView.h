@@ -37,6 +37,7 @@ protected:
     void keyPressEvent(QKeyEvent *event) override;
 
 private:
+    void fitRowHeights();
     void ensureCurrentRowSelected();
     QPoint contextMenuViewportPos();
     void openMenuFromKeyboard();

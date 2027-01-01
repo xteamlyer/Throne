@@ -13,6 +13,7 @@
 #include <QLineF>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QRegion>
 #include <QScrollBar>
 #include <QThread>
@@ -41,16 +42,26 @@ namespace {
     constexpr int kLocateMs = kLocateRiseMs + kLocateHoldMs + kLocateFallMs;
     constexpr int kGlideMoveMs = 340;
     constexpr int kGlideTotalMs = 430;
-    constexpr int kBandInset = 1;
-    constexpr qreal kBandRadius = 6;
     // Per snapshot, in device pixels; the glide holds two for its 430 ms.
     constexpr qint64 kGlideMaxPixels = 6'000'000;
     // The glide paints the table twice more, so it is skipped where one paint already overruns a 60 Hz frame.
     constexpr qreal kGlideMaxPaintNs = 16'000'000;
 
-    // A band's part in the cells or in the number column: rounded at its own end, it runs on past the edge the two share.
-    QRectF bandRect(const QRectF &row, bool leftEnd) {
-        return row.adjusted(leftEnd ? kBandInset : -20, 0, leftEnd ? 20 : -kBandInset, 0);
+    // How far `widget` stands from a whole pixel of the screen, which happens on fractional scales.
+    QPointF pixelPhase(const QWidget *widget) {
+        const QPointF at = QPointF(widget->mapTo(widget->window(), QPoint())) * widget->devicePixelRatioF();
+        return at - at.toPoint();
+    }
+
+    // What `widget` shows, rounded to the same pixels as on the screen.
+    QImage pictureOf(QWidget *widget) {
+        const qreal dpr = widget->devicePixelRatioF();
+        QImage picture(qCeil(widget->width() * dpr), qCeil(widget->height() * dpr), QImage::Format_RGB32);
+        picture.setDevicePixelRatio(dpr);
+        QPainter painter(&picture);
+        painter.translate(pixelPhase(widget) / dpr);
+        widget->render(&painter, QPoint(), QRegion(), QWidget::DrawWindowBackground);
+        return picture;
     }
 
     // Opaque for its whole run, so the table underneath is never repainted for it.
@@ -279,9 +290,9 @@ void ProfilesTableMotion::tick() {
 
     if (m_locateId >= 0) {
         // The row may have scrolled or moved since the last frame: clear where it was drawn, draw where it is.
-        cells += m_locatePainted;
+        repaintLocate();
         m_locatePainted = rowSpanRect(proxyRowOf(m_locateId));
-        cells += m_locatePainted;
+        repaintLocate();
         if (t - m_locateStart >= kLocateMs) {
             m_locateId = -1;
             m_locatePainted = {};
@@ -331,7 +342,7 @@ int ProfilesTableMotion::lineHeight() const {
 }
 
 QRect ProfilesTableMotion::cellRect(int row, int column) const {
-    return {m_view->columnViewportPosition(column), m_view->rowViewportPosition(row), m_view->columnWidth(column), m_view->rowHeight(row)};
+    return {m_view->columnViewportPosition(column), m_view->rowViewportPosition(row), m_view->columnWidth(column), lineHeight()};
 }
 
 QRect ProfilesTableMotion::rowSpanRect(int row) const {
@@ -346,6 +357,13 @@ QRect ProfilesTableMotion::rowSpanRect(int row) const {
     }
     if (left >= right) return {};
     return QRect(left, m_view->rowViewportPosition(row), right - left, m_view->rowHeight(row)) & m_view->viewport()->rect();
+}
+
+// A row's block spans both of its parts: here in the coordinates of one of them.
+QRectF ProfilesTableMotion::blockAt(const QPainter *painter, int top, bool numbers) const {
+    const int numbersWidth = m_view->verticalHeader()->width(), cellsWidth = m_view->viewport()->width();
+    const bool leftPart = numbers != m_view->isRightToLeft();
+    return ThronePaint::blockRect(painter, QRectF(leftPart ? 0 : numbers ? -cellsWidth : -numbersWidth, top, numbersWidth + cellsWidth, lineHeight()));
 }
 
 QRect ProfilesTableMotion::spinnerRect(int row) const {
@@ -450,7 +468,7 @@ qreal ProfilesTableMotion::fadingLook(int profileId) const {
     return it != m_looks.cend() ? it->valueAt(now()) : -1;
 }
 
-// ---- bands and the light
+// ---- blocks and the light
 
 void ProfilesTableMotion::hoverRow(int row) {
     if (row == m_hoverRow) return;
@@ -468,9 +486,6 @@ void ProfilesTableMotion::selectionMoved(const QItemSelection &selected, const Q
     const auto fade = [&](const QItemSelection &ranges, bool on) {
         for (const QItemSelectionRange &range : ranges) {
             for (int row = std::max(first, range.top()); row <= std::min(last, range.bottom()); ++row) fadeRow(m_selectFades, row, on, duration);
-            // Neighbours round or square their corners.
-            dirtyRow(range.top() - 1, true, true);
-            dirtyRow(range.bottom() + 1, true, true);
         }
     };
     fade(selected, true);
@@ -639,7 +654,7 @@ qreal ProfilesTableMotion::spinnerAngle() const {
 // ---- locate
 
 void ProfilesTableMotion::locate(int profileId) {
-    if (m_locateId >= 0) m_view->viewport()->update(m_locatePainted);
+    repaintLocate();
     m_locateId = -1;
     m_locatePainted = {};
     const int row = proxyRowOf(profileId);
@@ -647,8 +662,15 @@ void ProfilesTableMotion::locate(int profileId) {
     m_locateId = profileId;
     m_locateStart = now();
     m_locatePainted = rowSpanRect(row);
-    m_view->viewport()->update(m_locatePainted);
+    repaintLocate();
     ensureClock();
+}
+
+void ProfilesTableMotion::repaintLocate() {
+    m_view->viewport()->update(m_locatePainted);
+    // A block pulses with its part in the number column.
+    QHeaderView *numbers = m_view->verticalHeader();
+    if (themeManager()->look() != nullptr) numbers->viewport()->update(0, m_locatePainted.top(), numbers->width(), m_locatePainted.height());
 }
 
 qreal ProfilesTableMotion::locateLevel(qint64 t) const {
@@ -668,7 +690,7 @@ qreal ProfilesTableMotion::locateLevel(qint64 t) const {
 
 void ProfilesTableMotion::paintLocate(QPainter *painter) const {
     const qreal level = locateLevel(frameTime());
-    if (level <= 0) return;
+    if (level <= 0 || themeManager()->look() != nullptr) return;
     const QRect row = rowSpanRect(proxyRowOf(m_locateId));
     if (row.isEmpty()) return;
     const ThemeTokens &tokens = themeManager()->tokens;
@@ -678,33 +700,23 @@ void ProfilesTableMotion::paintLocate(QPainter *painter) const {
     painter->setRenderHint(QPainter::Antialiasing);
     painter->setPen(QPen(withAlpha(tint, 0.85 * level), 1));
     painter->setBrush(withAlpha(tint, (isDark(m_view->palette()) ? 0.22 : 0.16) * level));
-    const qreal radius = themeManager()->look() != nullptr ? kBandRadius : 3;
-    painter->drawRoundedRect(QRectF(row).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+    painter->drawRoundedRect(QRectF(row).adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
     painter->restore();
 }
 
-void ProfilesTableMotion::paintBand(QPainter *painter, int row, const QRect &rect, bool numbers) const {
+void ProfilesTableMotion::paintRow(QPainter *painter, int row, bool numbers) const {
     const ThroneLook *look = themeManager()->look();
     if (look == nullptr) return;
     const bool selected = isSelected(row);
-    const qreal rest = row % 2 != 0 ? look->stripe : 0;
-    const qreal hover = rest + (std::max(rest, look->hover) - rest) * rowLevel(m_hoverFades, row, row == m_hoverRow);
-    const qreal wash = hover + (look->selected - hover) * rowLevel(m_selectFades, row, selected);
-    const bool leftEnd = numbers != m_view->isRightToLeft();
-    const QRectF band = ThronePaint::snapped(painter, bandRect(rect, leftEnd));
-    if (wash > 0) {
-        Qt::Edges joined;
-        if (selected && isSelected(row - 1)) joined |= Qt::TopEdge;
-        if (selected && isSelected(row + 1)) joined |= Qt::BottomEdge;
-        ThronePaint::fillRounded(painter, band, kBandRadius, look->wash(wash), joined);
-    }
-    if (!numbers && !selected && m_view->hasFocus() && m_view->currentIndex().row() == row) {
-        ThronePaint::strokeRounded(painter, QRectF(rect).adjusted(leftEnd ? kBandInset : 0, 0, leftEnd ? 0 : -kBandInset, 0), kBandRadius,
-                                   withAlpha(look->accent, 0.8), 1);
-    }
-    if (ProfilesTableModel::endsPinnedBlock(m_view->model()->index(row, 0))) {
-        const qreal y = band.bottom() - 0.5;
-        ThronePaint::hairline(painter, QLineF(band.left() + (leftEnd ? 6 : 0), y, band.right() - (leftEnd ? 0 : 6), y), look->wash(0.24));
+    const qreal hover = look->rowHover * rowLevel(m_hoverFades, row, row == m_hoverRow);
+    const qreal wash = hover + (look->rowSelected - hover) * rowLevel(m_selectFades, row, selected);
+    const QRectF block = blockAt(painter, m_view->rowViewportPosition(row), numbers);
+    ThronePaint::fillRounded(painter, block, ThronePaint::kBlockRadius, ThronePaint::over(look->wash(wash), look->sheet));
+    if (!selected && m_view->hasFocus() && m_view->currentIndex().row() == row)
+        ThronePaint::strokeRounded(painter, block, ThronePaint::kBlockRadius, withAlpha(look->accent, 0.8), 1);
+    if (const qreal found = m_locateId >= 0 && idAtRow(row) == m_locateId ? locateLevel(frameTime()) : 0; found > 0) {
+        ThronePaint::fillRounded(painter, block, ThronePaint::kBlockRadius, withAlpha(look->accent, (look->dark ? 0.22 : 0.16) * found));
+        ThronePaint::strokeRounded(painter, block, ThronePaint::kBlockRadius, withAlpha(look->accent, 0.85 * found), 1);
     }
 }
 
@@ -723,9 +735,8 @@ void ProfilesTableMotion::paintLight(QPainter *painter, qreal centerX) const {
     if (look == nullptr || at < 0) return;
     constexpr qreal light = 4, arc = 5.5, arcWidth = 1.8, arcSpan = 0.3;
     const int row = qFloor(at);
-    const qreal height = m_view->rowHeight(row);
     // The digits' middle lies a pixel below the row's.
-    const QPointF center(centerX, m_view->rowViewportPosition(row) + (at - row) * height + height / 2 + 1);
+    const QPointF center(centerX, m_view->rowViewportPosition(row) + (at - row) * m_view->rowHeight(row) + lineHeight() / 2.0 + 1);
     const qreal busy = m_lightBusy.valueAt(t);
     const QColor color = mixed(look->runningLight(), look->modeInk(ThroneLook::Mode::Working), busy);
     painter->save();
@@ -748,30 +759,42 @@ void ProfilesTableMotion::paintGlide(QPainter *painter, const QRect &rect) const
         else painter->drawImage(QPointF(0, 0), m_glideBefore);
         return;
     }
+    const ThroneLook *look = themeManager()->look();
+    // One block looks like the next, so they stay and only their contents travel, behind the gaps.
+    QPainterPath blocks;
+    if (look != nullptr) {
+        for (const auto &slot : m_glideSlots) blocks.addRect(blockAt(painter, slot.first.top(), false));
+    }
     const qint64 elapsed = now() - m_glideStart;
     qreal moved = 1;
     if (elapsed < kGlideMoveMs) {
         const qreal u = 1 - qreal(elapsed) / kGlideMoveMs;
         moved = 1 - u * u * u;
-        painter->fillRect(rect, m_glideBase);
-        // Each slot keeps its own stripe, so a row in flight leaves no hole.
-        for (const auto &[slot, color] : m_glideSlots) {
-            if (themeManager()->look() != nullptr) ThronePaint::fillRounded(painter, ThronePaint::snapped(painter, bandRect(slot, m_view->isRightToLeft())), kBandRadius, color);
-            else painter->fillRect(slot, color);
+        if (look != nullptr) {
+            painter->drawImage(QPointF(0, 0), m_glideAfter);
+            for (const auto &slot : m_glideSlots) ThronePaint::fillRounded(painter, blockAt(painter, slot.first.top(), false), ThronePaint::kBlockRadius, look->sheet);
+        } else {
+            painter->fillRect(rect, m_glideBase);
+            // Each slot keeps its own stripe, so a row in flight leaves no hole.
+            for (const auto &[slot, color] : m_glideSlots) painter->fillRect(slot, color);
         }
     } else {
         // The rows sit in their slots and fade into the sorted table's snapshot.
         painter->drawImage(QPointF(0, 0), m_glideAfter);
         painter->setOpacity(1 - qreal(elapsed - kGlideMoveMs) / (kGlideTotalMs - kGlideMoveMs));
     }
-    const qreal dpr = m_glideBefore.devicePixelRatio();
+    if (look != nullptr) painter->setClipPath(blocks);
+    const qreal dpr = m_glideBefore.devicePixelRatio(), phase = pixelPhase(m_view->viewport()).y();
+    const auto pixelRow = [&](qreal y) { return ThronePaint::wholePixel(y * dpr + phase); };
+    const auto [above, below] = look != nullptr ? ThronePaint::blockGap(dpr) : std::pair(0, 0);
     for (const GlideStrip &strip : m_glideStrips) {
         const QImage &source = strip.fromAfter ? m_glideAfter : m_glideBefore;
-        const int sourceTop = std::clamp(qRound(strip.srcY * dpr), 0, source.height());
-        const int sourceBottom = std::clamp(qRound((strip.srcY + strip.height) * dpr), 0, source.height());
+        const int rowTop = pixelRow(strip.srcY);
+        const int sourceTop = std::clamp(rowTop + above, 0, source.height());
+        const int sourceBottom = std::clamp(pixelRow(strip.srcY + strip.height) - below, 0, source.height());
         if (sourceBottom <= sourceTop) continue;
-        const qreal top = strip.fromY + (strip.toY - strip.fromY) * moved + (sourceTop / dpr - strip.srcY);
-        const qreal y = std::round(top * dpr) / dpr;
+        const qreal top = strip.fromY + (strip.toY - strip.fromY) * moved;
+        const qreal y = (pixelRow(top) + sourceTop - rowTop) / dpr;
         const qreal height = (sourceBottom - sourceTop) / dpr;
         if (y >= rect.bottom() + 1 || y + height <= rect.top()) continue;
         painter->drawImage(QRectF(0, y, source.width() / dpr, height), source, QRectF(0, sourceTop, source.width(), sourceBottom - sourceTop));
@@ -863,9 +886,7 @@ void ProfilesTableMotion::beforeReorder() {
     }
     m_glideOldIds = m_model->profileIds();
     m_glideOldFirst = m_proxy ? m_proxy->toSourceRow(first) : first;
-    m_glideBefore = QImage(device, QImage::Format_RGB32);
-    m_glideBefore.setDevicePixelRatio(dpr);
-    viewport->render(&m_glideBefore, QPoint(), QRegion(), QWidget::DrawWindowBackground);
+    m_glideBefore = pictureOf(viewport);
 
     if (!m_glideOverlay) m_glideOverlay = new ProfilesTableGlideOverlay(this, m_view);
     m_glideOverlay->setGeometry(viewport->geometry());
@@ -958,9 +979,7 @@ void ProfilesTableMotion::startGlide() {
         return;
     }
 
-    m_glideAfter = QImage(m_glideBefore.size(), m_glideBefore.format());
-    m_glideAfter.setDevicePixelRatio(m_glideBefore.devicePixelRatio());
-    viewport->render(&m_glideAfter, QPoint(), QRegion(), QWidget::DrawWindowBackground);
+    m_glideAfter = pictureOf(viewport);
 
     m_glideBase = viewport->palette().color(QPalette::Base);
     // A slot shows the stripe the old table had there; under a selected, running or pinned row, a same-parity

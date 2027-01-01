@@ -23,6 +23,10 @@
 
 namespace {
     constexpr int kProfilesTableServiceIconSize = 16;
+    constexpr int kRowHeight = 24;
+    // The Throne theme's rows, half a gap above and below included, and the room it adds after the pinned ones.
+    constexpr int kBlockHeight = 28;
+    constexpr int kPinnedGap = 2;
     constexpr char16_t kUploadArrow = u'↑';
 
     QList<ServiceIcons::Item> profilesTableServiceItems(const QModelIndex &index) {
@@ -38,6 +42,11 @@ namespace {
         return profilesTableCellStyle(cell)->subElementRect(QStyle::SE_ItemViewItemDecoration, &cell, cell.widget);
     }
 
+    // The last pinned row is taller by the room below it, its cells are not.
+    void leavePinnedGap(QStyleOptionViewItem &option) {
+        if (themeManager()->look() != nullptr) option.rect.setHeight(std::min(option.rect.height(), kBlockHeight));
+    }
+
     QPalette::ColorRole profilesTableInkRole(const QStyleOptionViewItem &cell) {
         return cell.state & QStyle::State_Selected && !themeManager()->softTableSelection() ? QPalette::HighlightedText : QPalette::Text;
     }
@@ -50,11 +59,12 @@ namespace {
 
         void paint(QPainter *painter, const QStyleOptionViewItem &viewOption, const QModelIndex &index) const override {
             QStyleOptionViewItem option(viewOption);
+            leavePinnedGap(option);
             if (const auto *look = themeManager()->look()) {
                 option.state &= ~(QStyle::State_Selected | QStyle::State_MouseOver | QStyle::State_HasFocus);
-                // The row's band shows these, except in the picture of a dragged row, which has none behind it.
+                // The row's block shows these, except in the picture of a dragged row, which has none behind it.
                 if (const auto *view = qobject_cast<const QTableView *>(option.widget); view && !view->viewport()->testAttribute(Qt::WA_WState_InPaintEvent))
-                    painter->fillRect(option.rect, ThronePaint::over(look->wash(look->selected), look->sheet));
+                    painter->fillRect(option.rect, ThronePaint::over(look->wash(look->rowSelected), look->sheet));
             }
             if (m_motion->paintsCells()) {
                 paintMoving(painter, option, index);
@@ -129,7 +139,8 @@ namespace {
             if (state.flash >= 0) {
                 const QVariant color = index.data(Qt::ForegroundRole);
                 const qreal fade = 1 - state.flash;
-                painter->fillRect(option.rect, ProfilesTableMotion::withAlpha(color.isValid() ? color.value<QColor>() : tokens.accent, 0.32 * fade * fade));
+                const QRectF area = themeManager()->look() != nullptr ? ThronePaint::blockRect(painter, option.rect) : QRectF(option.rect);
+                painter->fillRect(area, ProfilesTableMotion::withAlpha(color.isValid() ? color.value<QColor>() : tokens.accent, 0.32 * fade * fade));
             }
             if (state.pending) {
                 QStyleOptionViewItem cell(option);
@@ -175,6 +186,7 @@ namespace {
             cell.decorationPosition = QStyleOptionViewItem::Right;
             cell.decorationAlignment = Qt::AlignCenter;
             cell.decorationSize = QSize(ServiceIcons::StripWidth(count, kProfilesTableServiceIconSize), kProfilesTableServiceIconSize);
+            leavePinnedGap(cell);
             return cell;
         }
 
@@ -279,8 +291,16 @@ void ProfilesTableView::setModel(QAbstractItemModel *model) {
     if (pm) {
         connect(pm, &QAbstractItemModel::modelReset, this, &ProfilesTableView::updatePinnedIndicator);
         connect(pm, &ProfilesTableModel::pinnedCountChanged, this, &ProfilesTableView::updatePinnedIndicator);
+        connect(pm, &ProfilesTableModel::pinnedCountChanged, this, &ProfilesTableView::fitRowHeights);
+    }
+    if (model) {
+        connect(model, &QAbstractItemModel::modelReset, this, &ProfilesTableView::fitRowHeights);
+        connect(model, &QAbstractItemModel::layoutChanged, this, &ProfilesTableView::fitRowHeights);
+        connect(model, &QAbstractItemModel::rowsInserted, this, &ProfilesTableView::fitRowHeights);
+        connect(model, &QAbstractItemModel::rowsRemoved, this, &ProfilesTableView::fitRowHeights);
     }
     updatePinnedIndicator();
+    fitRowHeights();
 }
 
 void ProfilesTableView::updatePinnedIndicator() {
@@ -293,12 +313,32 @@ void ProfilesTableView::updatePinnedIndicator() {
     }
 }
 
+// In the Throne theme room after the pinned rows sets them apart.
+void ProfilesTableView::fitRowHeights() {
+    const bool blocks = themeManager()->look() != nullptr;
+    const int height = blocks ? kBlockHeight : kRowHeight;
+    int last = -1;
+    for (int row = 0; blocks && model() && last < 0 && model()->index(row, 0).data(ProfilesTableModel::PinnedRole).toBool(); ++row) {
+        if (ProfilesTableModel::endsPinnedBlock(model()->index(row, 0))) last = row;
+    }
+    QHeaderView *rows = verticalHeader();
+    const int gap = last < 0 ? 0 : kPinnedGap;
+    if (rows->defaultSectionSize() == height && rows->length() == rows->count() * height + gap && (last < 0 || rows->sectionSize(last) == height + gap)) return;
+    rows->setDefaultSectionSize(height);
+    // Qt leaves rows alone that have another height than the last default.
+    for (int row = 0; row < rows->count(); ++row) {
+        const int fit = row == last ? height + gap : height;
+        if (rows->sectionSize(row) != fit) rows->resizeSection(row, fit);
+    }
+}
+
 void ProfilesTableView::applyLook() {
-    const bool bands = themeManager()->look() != nullptr;
-    setShowGrid(!bands);
-    setAlternatingRowColors(!bands);
-    setFrameShape(bands ? NoFrame : StyledPanel);
-    setMouseTracking(bands);
+    const bool blocks = themeManager()->look() != nullptr;
+    setShowGrid(!blocks);
+    setAlternatingRowColors(!blocks);
+    setFrameShape(blocks ? NoFrame : StyledPanel);
+    setMouseTracking(blocks);
+    fitRowHeights();
     m_verticalHeader->updateWidthFromRowCount();
     updateGeometries();
     m_motion->snap();
@@ -309,7 +349,8 @@ void ProfilesTableView::currentChanged(const QModelIndex &current, const QModelI
     if (themeManager()->look() == nullptr) return;
     // Its outline spans the row, Qt repaints one cell.
     for (const QModelIndex &index : {current, previous}) {
-        if (index.isValid()) viewport()->update(0, rowViewportPosition(index.row()), viewport()->width(), rowHeight(index.row()));
+        if (!index.isValid()) continue;
+        for (QWidget *part : {viewport(), m_verticalHeader->viewport()}) part->update(0, rowViewportPosition(index.row()), part->width(), rowHeight(index.row()));
     }
 }
 
@@ -325,7 +366,7 @@ void ProfilesTableView::paintEvent(QPaintEvent *event) {
         QPainter painter(viewport());
         const int last = rowAt(event->rect().bottom());
         for (int row = rowAt(event->rect().top()); row >= 0 && row <= (last < 0 ? model()->rowCount() - 1 : last); ++row)
-            m_motion->paintBand(&painter, row, QRect(0, rowViewportPosition(row), viewport()->width(), rowHeight(row)), false);
+            m_motion->paintRow(&painter, row, false);
     }
     QTableView::paintEvent(event);
     if (m_motion) m_motion->notePaint(event->region(), timer.nsecsElapsed());
@@ -399,6 +440,9 @@ bool ProfilesTableView::event(QEvent *event) {
             contextEvent->accept();
             return true;
         }
+    } else if (event->type() == QEvent::FocusIn || event->type() == QEvent::FocusOut) {
+        // The current row's outline spans its number too, which Qt leaves as it is.
+        if (themeManager()->look() != nullptr) m_verticalHeader->viewport()->update();
     }
     return QTableView::event(event);
 }

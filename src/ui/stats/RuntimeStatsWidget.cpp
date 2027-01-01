@@ -165,6 +165,7 @@ RuntimeStatsWidget::RuntimeStatsWidget(QWidget* parent) : QWidget(parent), ui(ne
     endpoints->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     connect(endpoints, &QTableWidget::itemDoubleClicked, this,
             [this](QTableWidgetItem*) { openEndpointDetails(selectedEndpointTag()); });
+    connect(themeManager(), &ThemeManager::themeChanged, this, &RuntimeStatsWidget::fitEndpointTable);
 
     timer_ = new QTimer(this);
     timer_->setInterval(1000);

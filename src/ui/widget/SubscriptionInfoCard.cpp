@@ -720,7 +720,7 @@ void SubscriptionInfoCard::applyTheme() {
                         "QPushButton#subLink { padding: 0px 6px; }"
                         "QPushButton#subClose { padding: 0px; border: none; border-radius: 4px; background: transparent; }"
                         "QPushButton#subClose:hover { background-color: %8; }")
-                        .arg(surface.name(), line, QString::number(radius), solid(pal.color(QPalette::Active, QPalette::AlternateBase)),
+                        .arg(look ? QStringLiteral("transparent") : surface.name(), line, QString::number(radius), solid(pal.color(QPalette::Active, QPalette::AlternateBase)),
                              QString::number(std::max(1, radius - 1)), tk.success.name(), tk.danger.name(), solid(hover));
     if (look) {
         sheet += QStringLiteral("QProgressBar#subQuotaBar { border: none; border-radius: 3px; margin: %1px 0px; background-color: %2; }"

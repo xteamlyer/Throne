@@ -38,6 +38,8 @@ ThroneLook ThroneLook::forScheme(bool dark) {
         look.stripe = 0.069;
         look.hover = 0.108;
         look.selected = 0.146;
+        look.rowHover = 0.05;
+        look.rowSelected = 0.13;
         look.control = 0.085;
         look.controlHover = 0.137;
         look.controlDown = 0.05;
@@ -59,6 +61,8 @@ ThroneLook ThroneLook::forScheme(bool dark) {
         look.stripe = 0.07;
         look.hover = 0.102;
         look.selected = 0.143;
+        look.rowHover = 0.055;
+        look.rowSelected = 0.2;
         look.control = 0.089;
         look.controlHover = 0.144;
         look.controlDown = 0.194;
@@ -175,10 +179,12 @@ namespace ThronePaint {
         }
     }
 
+    int wholePixel(qreal at) { return int(std::floor(at + 0.501)); }
+
     QRectF snapped(const QPainter *p, const QRectF &rect) {
         const QTransform &toDevice = p->deviceTransform();
         const QRectF on = toDevice.mapRect(rect);
-        const QPointF from(std::round(on.left()), std::round(on.top())), to(std::round(on.right()), std::round(on.bottom()));
+        const QPointF from(wholePixel(on.left()), wholePixel(on.top())), to(wholePixel(on.right()), wholePixel(on.bottom()));
         return toDevice.inverted().mapRect(QRectF(from, to));
     }
 
@@ -206,6 +212,32 @@ namespace ThronePaint {
         p->setPen(QPen(color, width));
         p->setBrush(Qt::NoBrush);
         p->drawRoundedRect(rect.adjusted(inset, inset, -inset, -inset), radius - inset, radius - inset);
+        p->restore();
+    }
+
+    std::pair<int, int> blockGap(qreal dpr) {
+        const int gap = qRound(1.5 * dpr);
+        return {gap / 2, gap - gap / 2};
+    }
+
+    QRectF blockRect(const QPainter *p, const QRectF &rect, Qt::Edges cut) {
+        const qreal dpr = p->device()->devicePixelRatioF();
+        const auto [above, below] = blockGap(dpr);
+        return snapped(p, rect).adjusted(0, cut & Qt::TopEdge ? above / dpr : 0, 0, cut & Qt::BottomEdge ? -below / dpr : 0);
+    }
+
+    void fillBlock(QPainter *p, const QRectF &block, qreal upperRadius, qreal lowerRadius, const QColor &color) {
+        const qreal fit = std::min<qreal>(1, block.height() / (upperRadius + lowerRadius));
+        const qreal u = 2 * upperRadius * fit, l = 2 * lowerRadius * fit;
+        QPainterPath shape(QPointF(block.left(), block.top() + u / 2));
+        shape.arcTo(QRectF(block.left(), block.top(), u, u), 180, -90);
+        shape.arcTo(QRectF(block.right() - u, block.top(), u, u), 90, -90);
+        shape.arcTo(QRectF(block.right() - l, block.bottom() - l, l, l), 0, -90);
+        shape.arcTo(QRectF(block.left(), block.bottom() - l, l, l), 270, -90);
+        shape.closeSubpath();
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing);
+        p->fillPath(shape, color);
         p->restore();
     }
 

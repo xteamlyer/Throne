@@ -5,6 +5,8 @@
 #include <QPointF>
 #include <QRectF>
 
+#include <utility>
+
 class QLineF;
 class QPainter;
 
@@ -31,6 +33,7 @@ struct ThroneLook {
 
     // Steps between surfaces: how strongly ink is washed over whatever lies below.
     qreal stripe = 0, hover = 0, selected = 0;
+    qreal rowHover = 0, rowSelected = 0; // of rows that are blocks of their own
     qreal control = 0, controlHover = 0, controlDown = 0;
     qreal line = 0, fieldLine = 0;
 
@@ -58,11 +61,22 @@ namespace ThronePaint {
     // The hue of `color` at an Oklab lightness and chroma. HSL's lightness looks different in every hue, Oklab's doesn't.
     QColor toned(const QColor &color, qreal lightness, qreal chroma);
 
+    // Halves go up, below zero too and where a rounding error leaves them just short: the screen and a picture of it must agree.
+    int wholePixel(qreal at);
     // On whole device pixels, so that parts painted by two widgets meet without a step.
     QRectF snapped(const QPainter *p, const QRectF &rect);
     // The corners at `square` edges stay square, where the shape runs on into the next one.
     void fillRounded(QPainter *p, const QRectF &rect, qreal radius, const QColor &color, Qt::Edges square = {});
     void strokeRounded(QPainter *p, const QRectF &rect, qreal radius, const QColor &color, qreal width);
+
+    // Lists with many columns are cut apart: each row is a block of the pane's tone, as are the titles above and the rest of
+    // the pane below, and the window shows in the gaps between them.
+    constexpr qreal kBlockRadius = 3;
+    // The device pixels a block leaves free above and below itself, so that all gaps are equally wide.
+    std::pair<int, int> blockGap(qreal dpr);
+    QRectF blockRect(const QPainter *p, const QRectF &rect, Qt::Edges cut = Qt::TopEdge | Qt::BottomEdge);
+    void fillBlock(QPainter *p, const QRectF &block, qreal upperRadius, qreal lowerRadius, const QColor &color);
+
     // Equally thick wherever it lands: at a fractional scale a one pixel rect covers one device pixel or two.
     void hairline(QPainter *p, const QLineF &line, const QColor &color);
     // Closed, or an arc of `span` (0 to 1) that starts `from` degrees clockwise of the top.
